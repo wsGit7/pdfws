@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<title>Szybki Czytnik PDF</title>
+
+<style>
+  body {
+    background: #333;
+    color: white;
+    font-family: Arial, sans-serif;
+    margin: 0;
+    padding: 20px;
+  }
+
+  .controls {
+    background: #444;
+    padding: 15px;
+    border-radius: 8px;
+    margin-bottom: 20px;
+  }
+
+  .display {
+    background: #f0f0f0;
+    color: black;
+    padding: 20px;
+    border-radius: 8px;
+    font-size: 28px;
+    line-height: 1.4;
+    min-height: 160px;
+  }
+
+  .status {
+    margin-top: 15px;
+    font-size: 18px;
+    display: flex;
+    justify-content: space-between;
+    color: white;
+  }
+</style>
+</head>
+
+<body>
+
+<h1>Szybki Czytnik PDF</h1>
+
+<div class="controls">
+  <label>PDF:
+    <input type="file" id="pdfFile" accept="application/pdf">
+  </label>
+  &nbsp;&nbsp;
+  <label>Sekundy / 100 znaków:
+    <input type="number" id="secPer100" value="5" min="1" step="0.5">
+  </label>
+  &nbsp;&nbsp;
+  <label>Start od strony:
+    <input type="number" id="startPage" value="1" min="1">
+  </label>
+  &nbsp;&nbsp;
+  <button id="startBtn">Start</button>
+  <button id="stopBtn">Stop</button>
+</div>
+
+<div class="display" id="sentencesDisplay">
+  Wczytaj PDF i naciśnij Start.
+</div>
+
+<div class="status">
+  <span id="pageInfo">Strona: - / -</span>
+  <span id="timeInfo">Pozostały czas: -</span>
+  <span id="docTimeInfo">Do końca dokumentu: -</span>
+</div>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.2.67/pdf.min.mjs" type="module"></script>
+
+<script type="module">
+  import * as pdfjsLib from "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.2.67/pdf.min.mjs";
+
+  pdfjsLib.GlobalWorkerOptions.workerSrc =
+    "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.2.67/pdf.worker.min.mjs";
+
+  const pdfInput = document.getElementById("pdfFile");
+  const secPer100Input = document.getElementById("secPer100");
+  const startPageInput = document.getElementById("startPage");
+  const startBtn = document.getElementById("startBtn");
+  const stopBtn = document.getElementById("stopBtn");
+  const sentencesDisplay = document.getElementById("sentencesDisplay");
+  const pageInfo = document.getElementById("pageInfo");
+  const timeInfo = document.getElementById("timeInfo");
+  const docTimeInfo = document.getElementById("docTimeInfo");
+
+  let pdfDoc = null;
+  let pagesSentences = [];
+  let currentPage = 0;
+  let currentSentence = 0;
+  let timer = null;
+  let countdown = null;
+  let remaining = 0;
+  let paused = false;
+
+  // FORMATOWANIE CZASU
+  function formatHMS(seconds) {
+    const h = Math.floor(seconds / 3600);
+    const m = Math.floor((seconds % 3600) / 60);
+    const s = seconds % 60;
+
+    return (
+      (h > 0 ? h + "h " : "") +
+      (m > 0 ? m + "m " : "") +
+      s + "s"
+    );
+  }
+
+  stopBtn.onclick = () => {
+    paused = true;
+    clearTimeout(timer);
+    clearInterval(countdown);
+  };
+
+  startBtn.onclick = async () => {
+    if (paused) {
+      paused = false;
+      startLoop(parseFloat(secPer100Input.value));
+      return;
+    }
+
+    paused = false;
+
+    if (!pdfInput.files[0]) {
+      alert("Wybierz plik PDF.");
+      return;
+    }
+
+    const secPer100 = parseFloat(secPer100Input.value);
+    if (secPer100 <= 0) {
+      alert("Niepoprawna szybkość.");
+      return;
+    }
+
+    try {
+      const buffer = await pdfInput.files[0].arrayBuffer();
+      pdfDoc = await pdfjsLib.getDocument({ data: buffer }).promise;
+
+      pagesSentences = [];
+      for (let i = 1; i <= pdfDoc.numPages; i++) {
+        const page = await pdfDoc.getPage(i);
+        const text = await page.getTextContent();
+        const full = text.items.map(t => t.str).join(" ");
+        const sentences = full.replace(/\s+/g, " ").split(/(?<=[.!?])\s+/);
+        pagesSentences.push(sentences);
+      }
+
+      const startPage = Math.max(1, Math.min(pdfDoc.numPages, parseInt(startPageInput.value)));
+      currentPage = startPage - 1;
+      currentSentence = 0;
+
+      startLoop(secPer100);
+
+    } catch (e) {
+      console.error(e);
+      alert("Błąd odczytu PDF.");
+    }
+  };
+
+  function computeRemainingDocumentTime(secPer100) {
+    let totalChars = 0;
+
+    for (let p = currentPage; p < pagesSentences.length; p++) {
+      const startS = p === currentPage ? currentSentence : 0;
+      for (let s = startS; s < pagesSentences[p].length; s++) {
+        totalChars += pagesSentences[p][s].length;
+      }
+    }
+
+    return Math.round((totalChars / 100) * secPer100);
+  }
+
+  function startLoop(secPer100) {
+    const next = () => {
+      if (paused) return;
+
+      while (
+        currentPage < pagesSentences.length &&
+        currentSentence >= pagesSentences[currentPage].length
+      ) {
+        currentPage++;
+        currentSentence = 0;
+      }
+
+      if (currentPage >= pagesSentences.length) {
+        sentencesDisplay.textContent = "Koniec dokumentu.";
+        pageInfo.textContent = `Strona: - / ${pagesSentences.length}`;
+        timeInfo.textContent = "Pozostały czas: 0s";
+        docTimeInfo.textContent = "Do końca dokumentu: 0s";
+        return;
+      }
+
+      const s1 = pagesSentences[currentPage][currentSentence] || "";
+      const s2 = pagesSentences[currentPage][currentSentence + 1] || "";
+      const chunk = (s1 + " " + s2).trim();
+
+      sentencesDisplay.textContent = chunk;
+      pageInfo.textContent = `Strona: ${currentPage + 1} / ${pagesSentences.length}`;
+
+      const chars = chunk.length;
+      remaining = Math.max(1, Math.round((chars / 100) * secPer100));
+      timeInfo.textContent = `Pozostały czas: ${formatHMS(remaining)}`;
+
+      const docTime = computeRemainingDocumentTime(secPer100);
+      docTimeInfo.textContent = `Do końca dokumentu: ${formatHMS(docTime)}`;
+
+      clearInterval(countdown);
+      countdown = setInterval(() => {
+        remaining--;
+        if (remaining <= 0) {
+          clearInterval(countdown);
+        }
+        timeInfo.textContent = `Pozostały czas: ${formatHMS(remaining)}`;
+      }, 1000);
+
+      currentSentence += 2;
+      timer = setTimeout(next, remaining * 1000);
+    };
+
+    next();
+  }
+</script>
+
+</body>
+</html>
